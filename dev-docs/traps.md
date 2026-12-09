@@ -83,6 +83,13 @@ what it is), `dev-docs/test_quality_conventions.md`.
 
 - **Interpreter: `/home/chrisfoulon/miniconda3/envs/emuses/bin/python`.** NOT miniforge3, which
   shadows `PATH`. Bare `python` in a subprocess is the same class of bug.
+- **A script run from a worktree tests the main checkout.** `emuses` is an editable install
+  pointing at `~/neuro_apps/emuses`, and `python script.py` puts the *script's* folder on
+  `sys.path`, not the current one, so `import emuses` from a scratch script inside
+  `emuses-worktrees/<x>` loads the main checkout's code. pytest from the worktree root does not
+  (it imports the worktree). Found 2026-12-09 when an oracle for the heatmap denormalisation
+  fix ran the unfixed code and reported `denormalization_applied: False`. Run scripts with
+  `PYTHONPATH=$PWD`, and print `emuses.__file__` once.
 - **Disk is the binding constraint** (~3.6 GB free at 91 %). A `test_data` run is ~70 MB; **a digits
   run is ~1.3 GB** — an estimate of 100–200 MB took the disk to 94 %. Extract metrics and delete
   each run folder immediately.

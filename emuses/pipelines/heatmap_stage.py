@@ -44,6 +44,40 @@ from emuses.tools.optuna_cv import nested_optuna_cv
 from ..tools.model_io import ModelIOManager
 
 
+def _target_scores_scaler(context, target_idx, target_name, n_targets):
+    """Return ``{target_name: scaler}`` for one target, or None when scores were not normalised.
+
+    The pipeline records the scores scaler under ``scores_scaler_info`` as
+    ``{column: factors}``, where ``column`` is the scores file's column label (an integer
+    position when the file has no header). Target ``target_N`` is the Nth scores column, so it
+    is matched by position, not by name. Reading a key nothing writes (``scores_scaler``) is
+    what left every saved map in normalised units (item 000).
+    """
+    info = context.get("scores_scaler_info")
+    if not isinstance(info, dict) or not info.get("scaling_factors"):
+        return None
+    keys = list(info["scaling_factors"].keys())
+    # One scaler column per target, or the position match means nothing. The case this
+    # catches is one-vs-rest classification: k binary targets built from ONE normalised
+    # label column, where target_0 would get the label's scaler and the rest none.
+    if len(keys) != n_targets:
+        raise HeatmapIntegrityError(
+            f"scores were normalised ({info.get('method')}) over {len(keys)} column(s) but "
+            f"there are {n_targets} prediction targets, so {target_name} has no scaler of "
+            f"its own; its map cannot be put back in the target's units."
+        )
+    return {target_name: info["scaling_factors"][keys[target_idx]]}
+
+
+def _scores_scaler_metadata(context):
+    """Metadata for the grid creator, carrying the method the scaler was fitted with."""
+    metadata = dict(context.get("metadata") or {})
+    info = context.get("scores_scaler_info")
+    if isinstance(info, dict) and info.get("method"):
+        metadata["scores_normalization_method"] = info["method"]
+    return metadata
+
+
 def _seeds_from(cfg):
     """Return the derived seed dict off a config, or {} if there isn't one.
 
@@ -1287,8 +1321,10 @@ class HeatmapStage(PipelineStage):
                         # Wrap models in expected dictionary structure
                         trained_models_dict = {
                             'prediction_models': prediction_models,
-                            'scores_scaler': context.get('scores_scaler'),
-                            'metadata': context.get('metadata', {})
+                            'scores_scaler': _target_scores_scaler(
+                                context, target_idx, target_name, target_matrix.shape[1]
+                            ),
+                            'metadata': _scores_scaler_metadata(context),
                         }
                         
                         prediction_results = grid_creator.create_prediction_heatmaps(
