@@ -13,7 +13,7 @@ When EMUSES completes analysis, you'll find your results organized into several 
 |----------|---------|-----------|-------------------|
 | **Prediction Models** | Trained models for inference | `*.joblib` files | Applying models to new data |
 | **Analysis Visualizations** | Spatial analysis results | `prediction-heatmaps/`, `correlation-heatmaps/` | Understanding data patterns |
-| **Effect Size Maps** | Statistical significance findings | `prediction-effects/`, `correlation-effects/` | Scientific interpretation |
+| **Effect Size Maps** | How the most extreme subjects differ from everyone else | `extreme-effects/` | Scientific interpretation |
 | **Interactive Plots** | Exploratory visualizations | `*.html` files | Data exploration |
 | **Performance Metrics** | Model validation results | `*.json`, `*.csv` | Assessing model quality |
 
@@ -23,8 +23,7 @@ your_analysis_results/
 ├── 📁 target_0/                    # Primary analysis target
 │   ├── 📊 prediction-heatmaps/     # Spatial model predictions  
 │   ├── 📊 correlation-heatmaps/    # UMAP correlation analysis
-│   ├── 📈 prediction-effects/      # Statistical effect maps from predictions
-│   ├── 📈 correlation-effects/     # Statistical effect maps from correlations
+│   ├── 📈 extreme-effects/         # Effect size maps of the extreme subjects
 │   ├── 🎨 heatmap_visualizations/  # Base heatmap images
 │   └── 🔍 interactive_plots/       # Interactive exploration tools
 ├── 🤖 *.joblib                     # Trained models (UMAP, HDBSCAN, prediction)
@@ -79,25 +78,35 @@ Contains correlation analysis between UMAP embedding space and your target varia
 - **Correlation Methods**: Multiple approaches for robust analysis
 - **Sigma Calculation**: 25th percentile for sharp, localized patterns
 
-### **Effect Size Maps** (prediction-effects/ & correlation-effects/)
+### **Effect Size Maps** (extreme-effects/)
 
-Statistical significance analysis with per-cluster effect size calculations:
+Which subjects a map describes is chosen from their **observed** target scores: by default the top
+5 % (high group) and the bottom 5 % (low group) of the scored subjects. Each map compares one group
+with every other training subject, feature by feature (Mann-Whitney effect size). The heatmaps above
+are pictures of the model; they do not choose the subjects.
 
 | File Pattern | Content | Scientific Meaning |
 |--------------|---------|-------------------|
-| `effect_size_map_target_0_cluster_{N}_{high\|low}_{N}.csv` | Per-cluster statistical results | Effect sizes for significant spatial regions |
-| `*.png.html` | Interactive cluster visualizations | Explore clusters with hover details |
-| `high_significance_regions.npy` | Grid indices | Locations of statistically significant regions |
-| `low_significance_regions.npy` | Grid indices | Locations of low significance (prediction only) |
-| `metadata.json` | Analysis parameters | Clustering and statistical methods used |
+| `effect_size_map_target_{T}_cluster_high.csv` | One row, one column per feature | Effect size of the high group against everyone else |
+| `effect_size_map_target_{T}_cluster_low.csv` | Same, for the low group | Effect size of the low group against everyone else |
+| `*.png.html` | Interactive visualizations | Explore the map with hover details |
+| `high_extreme_subjects.npy`, `low_extreme_subjects.npy` | Row indices into the training subjects | Exactly who is in each group |
+| `cluster_visualizations/` | Group overlays on the prediction heatmap | Where the groups sit in the morphospace |
+| `metadata.json` | Under `extreme_definition`: the cut, its thresholds, group sizes and shares, warnings | How the groups were chosen; read `warnings` first |
 
-**Effect Size Map CSV Structure**:
-```csv
-feature_name,effect_size,p_value,significant,cluster_info
-feature_001,0.845,0.003,True,"High prediction cluster 1"
-feature_002,0.234,0.156,False,"High prediction cluster 1"
-...
-```
+**Read `warnings` in `metadata.json`** (they are also in the log):
+
+- A group over twice its nominal share (for example 20 % at a 5 % cut) means many subjects share
+  one value at the cut, usually a scale's ceiling or floor. All of them are kept, so that map
+  compares the block at the ceiling with everyone else, not a 5 % tail.
+- A two-valued target (one-vs-rest classification) has a high group only: the larger value is read
+  as the positive class, which is right for 0/1 and after score normalisation. When the two values
+  are not 0/1, a warning says so; if your coding is reversed (for example 1 = case, 2 = control),
+  the map shows the other class.
+
+Runs made with earlier versions have `prediction-effects/` and `correlation-effects/` instead. Their
+subjects were chosen from the predicted grid surface, not the observed scores, so the two folders
+do not describe the same groups as `extreme-effects/`.
 
 ## **Model Files & Performance Data**
 
@@ -148,12 +157,12 @@ sample_0001,2.456,0.92
 ### **Two-Heatmap Scientific Approach**
 EMUSES uses a dual analysis strategy to separate different aspects of your data:
 
-**Prediction Analysis** (`prediction-heatmaps/`, `prediction-effects/`):
+**Prediction Analysis** (`prediction-heatmaps/`):
 - **Purpose**: Shows how trained models behave across embedding space
 - **Scientific Meaning**: Reveals regions where your models make consistent predictions
 - **Research Application**: Identify areas of high/low predictive power for your research question
 
-**Correlation Analysis** (`correlation-heatmaps/`, `correlation-effects/`):
+**Correlation Analysis** (`correlation-heatmaps/`):
 - **Purpose**: Analyzes UMAP manifold structure correlation with targets
 - **Scientific Meaning**: Shows intrinsic data topology relationships
 - **Research Application**: Understand underlying data patterns independent of model training

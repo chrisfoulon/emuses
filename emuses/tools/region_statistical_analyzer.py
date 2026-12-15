@@ -330,7 +330,7 @@ class RegionStatisticalAnalyzer:
         ``effect_size_map_<name>_cluster_high.*`` and ``..._cluster_low.*`` (one map
         per group; the ``cluster_`` infix comes from ``save_statistical_maps``),
         ``high_extreme_subjects.npy``, ``low_extreme_subjects.npy`` (indices into the
-        training rows; low is empty for a 0/1 target) and ``metadata.json`` with the
+        training rows; low is empty for a two-valued target) and ``metadata.json`` with the
         cut, its value in the target's units and the group sizes.
 
         Parameters
@@ -354,8 +354,8 @@ class RegionStatisticalAnalyzer:
         Raises
         ------
         ExtremeDefinitionError
-            When a target cannot define an extreme group (constant, all NaN, two-valued
-            but not 0/1). Not caught here: a map of a guessed group is worse than none.
+            When a target cannot define an extreme group (constant, all NaN, or ties
+            so heavy the high and low groups overlap). Not caught here: a map of a guessed group is worse than none.
         """
         output_folder = Path(output_folder)
         input_matrix = np.asarray(input_matrix)
@@ -383,6 +383,8 @@ class RegionStatisticalAnalyzer:
                 f"{target_name}: extreme groups by {cut} on the observed scores: "
                 f"{len(groups.high)} high, {len(groups.low)} low of {groups.n_scored} scored"
             )
+            for warning in groups.warnings:
+                logger.warning(f"{target_name}: {warning}")
 
             if output_folder.name.startswith("target_"):
                 target_output = output_folder / "extreme-effects"

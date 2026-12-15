@@ -206,19 +206,14 @@ target_0/
 │   ├── correlation_values_point_biserial.npy # Point-biserial correlation
 │   ├── grid_coordinates.npy           # Shared spatial grid coordinates
 │   └── correlation_metadata.json      # Sigma values and correlation methods
-├── prediction-effects/                # ✅ Statistical effect size maps from predictions
-│   ├── effect_size_map_target_0_cluster_{N}_{high|low}_{N}.csv # Per-cluster effects
-│   ├── effect_size_map_target_0_cluster_{N}_{high|low}_{N}.png.html # Interactive visualizations
-│   ├── high_significance_regions.npy  # Grid indices of high-significance regions
-│   ├── low_significance_regions.npy   # Grid indices of low-significance regions
-│   ├── cluster_visualizations/         # Cluster overlay visualizations
-│   └── metadata.json                  # Clustering parameters and thresholds
-├── correlation-effects/               # ✅ Statistical effect size maps from correlations  
-│   ├── effect_size_map_target_0_cluster_{N}_high_{N}.csv # High-correlation clusters only
-│   ├── effect_size_map_target_0_cluster_{N}_high_{N}.png.html # Interactive visualizations
-│   ├── high_significance_regions.npy  # Grid indices of significant correlations
-│   ├── cluster_visualizations/         # Correlation cluster overlays
-│   └── metadata.json                  # Analysis parameters and methods
+├── extreme-effects/                   # ✅ Effect size maps of the extreme subjects (observed scores)
+│   ├── effect_size_map_target_{T}_cluster_high.csv     # High group vs everyone else, one column per feature
+│   ├── effect_size_map_target_{T}_cluster_low.csv      # Low group (absent for a two-valued target)
+│   ├── effect_size_map_target_{T}_cluster_{high|low}.png.html # Interactive visualizations
+│   ├── high_extreme_subjects.npy      # Row indices of the high group in the training subjects
+│   ├── low_extreme_subjects.npy       # Row indices of the low group
+│   ├── cluster_visualizations/         # Group overlays on the prediction heatmap
+│   └── metadata.json                  # Under "extreme_definition": cut, thresholds, group sizes and shares, warnings
 └── heatmap_visualizations/            # ✅ Base heatmap visualizations
     ├── prediction_heatmap_target_0.png # Prediction heatmap with UMAP scatter overlay
     └── correlation_heatmap_target_0.png # Correlation heatmap with UMAP scatter overlay

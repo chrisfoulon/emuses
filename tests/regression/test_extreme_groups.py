@@ -92,3 +92,26 @@ def test_swiss_roll_writes_both_maps(extreme_groups):
     entry = extreme_groups["swiss_roll"]["targets"][0]
     assert len(entry["high"]) == 12 and len(entry["low"]) == 12
     assert set(entry["maps"]) == {"high", "low"}
+
+
+@pytest.mark.parametrize("dataset", list(DATASETS))
+def test_metadata_on_disk_records_shares_and_flags_oversize_groups(extreme_groups, dataset):
+    """Decided 2026-12-15 (A): each group's share is in metadata.json, and a group over
+    twice the nominal 5 % carries a warning there. Recomputed from the saved groups, so
+    a warning computed and then not written, or written for the wrong side, fails."""
+    facts = extreme_groups[dataset]
+    for idx, entry in facts["targets"].items():
+        meta = entry["metadata"]["extreme_definition"]
+        n_scored = int(np.isfinite(facts["train_scores"][:, idx].astype(float)).sum())
+        expected_flags = set()
+        for side in ("high", "low"):
+            n = len(entry[side])
+            assert meta[f"{side}_share"] == pytest.approx(n / n_scored), (
+                f"{dataset} target_{idx}: {side}_share is not the saved group's share")
+            if n > 2 * CUT_PERCENT / 100 * n_scored:
+                expected_flags.add(side)
+        flagged = {w.split()[1] for w in meta["warnings"] if w.startswith("the ")
+                   and w.split()[2] == "group"}
+        assert flagged == expected_flags, (
+            f"{dataset} target_{idx}: warnings flag {flagged}, oversize groups are "
+            f"{expected_flags}")

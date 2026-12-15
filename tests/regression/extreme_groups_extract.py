@@ -7,6 +7,8 @@ so they need no baseline and work on any machine.
 
 from pathlib import Path
 
+import json
+
 import numpy as np
 import pandas as pd
 
@@ -33,6 +35,8 @@ def extract_extreme_groups(out_dir):
         if folder.is_dir():
             entry["high"] = np.load(folder / "high_extreme_subjects.npy")
             entry["low"] = np.load(folder / "low_extreme_subjects.npy")
+            with open(folder / "metadata.json") as f:
+                entry["metadata"] = json.load(f)
             entry["maps"] = {}
             for side in ("high", "low"):
                 csv = folder / f"effect_size_map_target_{idx}_cluster_{side}.csv"

@@ -68,7 +68,7 @@ After analysis completes, you'll have several types of outputs:
 |--------------|-------------------|---------------|
 | **Prediction Models** | Trained models for your research question | `*.joblib` files |
 | **Statistical Heatmaps** | Spatial patterns in your data | `prediction-heatmaps/`, `correlation-heatmaps/` |
-| **Effect Size Maps** | Statistical significance findings | `prediction-effects/`, `correlation-effects/` |
+| **Effect Size Maps** | How the most extreme subjects differ from everyone else | `extreme-effects/` |
 | **Interactive Plots** | Data exploration tools | `*.html` files |
 
 **📊 Detailed interpretation**: See [Results Guide](RESULTS_GUIDE.md) for complete explanation

@@ -303,8 +303,7 @@ def _execute_triple_grid_analysis(self, context, embeddings, target_matrix, outp
     Creates comprehensive analysis structure:
     - prediction-heatmaps/: Trained model predictions across embedding space
     - correlation-heatmaps/: UMAP correlation analysis with targets  
-    - prediction-effects/: Statistical effect size maps from prediction regions
-    - correlation-effects/: Statistical effect size maps from correlation regions
+    - extreme-effects/: Effect size maps of the subjects at the extremes of the observed scores
     - heatmap_visualizations/: Base heatmap visualizations with scatter overlays
     
     Analysis methodology:

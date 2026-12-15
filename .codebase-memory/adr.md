@@ -104,13 +104,29 @@ EMUSES (Embedding-based Multi-target Unified Statistical and Estimation System) 
 
 ### 1.7 Spatial Statistics: Grids and Thresholds
 
-**Decision**: Use 100×100 grid resolution for spatial analysis; use 5th/95th percentile as significance thresholds.
+**Decision**: Use 100×100 grid resolution for the heatmaps. The grids are pictures of the model: they do **not** choose which subjects an effect-size map describes (see 1.8; until 2026-12 the 5th/95th percentile of the grid surface did).
 
 **Rationale**:
 - 100×100 is an empirical choice balancing display quality and enough cells for statistical analysis. It is not used in most of the pipeline, only in heatmap and spatial analysis steps.
-- 5th/95th percentile thresholds are a simple heuristic. More elaborate thresholds (e.g., permutation-based) could be implemented in future versions.
 
-**Code**: `emuses/tools/grid_creator.py`, `emuses/tools/region_statistical_analyzer.py`
+**Code**: `emuses/tools/grid_creator.py`
+
+---
+
+### 1.8 Effect-Size Maps: Subjects Chosen by Their Observed Scores (decision B1, part 1)
+
+**Decision** (decided 2026-09-08, built 2026-12-15/16 on `feat/extreme-definition`): the subjects in an effect-size map are the extremes of the **observed** target scores of the prediction-training subjects, `percentile:5` by default (`sd:K` is the other cut, sample SD). One `extreme-effects/` folder per target replaces `prediction-effects/` and `correlation-effects/`; each map compares one group with every other training subject (Mann-Whitney, `stats_utils.py`). No split into profiles yet (decided 2026-12-09, A); the frozen clusterer (C1) is the next piece.
+
+**Rules, each with its reason**:
+- Ties at a cut are all kept; NaN subjects are never selected and do not count. Random tie-breaking would make the map depend on the seed.
+- A group over twice its nominal share (a scale's ceiling or floor) is kept and flagged (nominal share: P % for `percentile:P`; for `sd:K` the normal tail beyond K SD, so on skewed scores an `sd` flag says little): `metadata.json` records `nominal_share`, `high_share`, `low_share` and a `warnings` entry, also logged (decided 2026-12-15, A).
+- A two-valued target gives a high group only, the larger value read as positive (decided 2026-12-15, A): every EMUSES score normalisation keeps the order, so a 0/1 target normalised by zscore or robust still reads right. Values other than 0/1 add a warning, because a reversed coding (1 = case, 2 = control) would show the other class (Chris's comment on that decision).
+- A constant or all-NaN target, or ties so heavy that the high and low groups overlap, raises `ExtremeDefinitionError`, and `heatmap_stage` re-raises it: absent maps on a run that exits 0 look like success.
+- Both cuts are invariant to an affine rescale, so normalised and raw scores give the same groups. A normative reference in raw units (part 2) is where that stops holding, and needs PR #31's scaler.
+
+**Why not the grid percentile any more**: on swiss_roll the old groups held the new ones plus about three times as many neighbours; on a real clinical run the old correlation maps took the same ~97 % of subjects for every target, so they did not depend on the outcome (before/after in `dev-docs/methodology/heatmaps_clusters_and_effect_size_maps.md`, "B1 part 1, before and after").
+
+**Code**: `emuses/tools/extreme_definition.py` (`select_extreme_subjects`), `emuses/tools/region_statistical_analyzer.py` (`create_statistical_maps`). **Tests**: `tests/tools/test_extreme_definition.py`; `tests/regression/test_extreme_groups.py` checks on a real swiss_roll run that the saved groups are the top and bottom 5 % of the observed scores.
 
 ---
 
@@ -334,7 +350,7 @@ that. The two 40-sample datasets remain blind to it, permanently and knowingly (
 
 **Code**: `emuses/tools/embedding_spaces.py`, `emuses/pipelines/umap_stage.py`,
 `emuses/tools/grid_creator.py`, `emuses/tools/region_statistical_analyzer.py`,
-`tests/test_isotropic_rescaling.py`, `tests/test_region_grid_coordinate_mapping.py`
+`tests/test_isotropic_rescaling.py` (`tests/test_region_grid_coordinate_mapping.py` was deleted with the grid selection it tested, §1.8)
 
 ---
 

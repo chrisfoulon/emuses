@@ -1435,9 +1435,9 @@ class HeatmapStage(PipelineStage):
                     logger.info(f"  Statistical maps completed for {target_name}")
 
                 except ExtremeDefinitionError:
-                    # The target cannot give extreme groups (constant, two values not
-                    # coded 0/1, or ties so heavy the groups overlap). Absent maps on
-                    # a run that exits 0 look like success; stop instead.
+                    # The target cannot give extreme groups (constant, all NaN, or
+                    # ties so heavy the groups overlap). Absent maps on a run that
+                    # exits 0 look like success; stop instead.
                     raise
                 except Exception as e:
                     logger.error(f"  Statistical maps analysis failed for {target_name}: {e}")

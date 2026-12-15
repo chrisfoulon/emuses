@@ -21,14 +21,26 @@ Ties at a cut are all kept: every subject whose score equals the cut value is in
 group. NaN scores (a subject with no value for this target) are never in a group and
 do not count toward the cut.
 
-A 0/1 target (one-vs-rest classification) is not thresholded: a percentile of a 0/1
-vector picks an arbitrary subset of one class. High is the positive class, and there
-is no low group. Any other two-valued target raises, because which value is
-"positive" is not something this function can know.
+Ties at a cut can make a group much larger than the cut's nominal share (a scale's
+ceiling or floor). Decided 2026-12-15 (option A): keep them, record each group's share
+of the scored subjects in the metadata, and add a warning when a group is over twice
+the nominal share. Breaking ties at random would make the map depend on the seed.
+The nominal share of ``percentile:P`` is P %; that of ``sd:K`` is the one-sided tail of
+a normal distribution beyond K SD, so on skewed scores an ``sd`` group can be large
+without being flagged (or flagged without a tie).
+
+A two-valued target (one-vs-rest classification) is not thresholded: a percentile of
+a 0/1 vector picks an arbitrary subset of one class. High is the larger value, and
+there is no low group. Decided 2026-12-15 (option A): this holds for any two values,
+not only 0/1, because a 0/1 target normalised by zscore or robust arrives as two
+other values and every EMUSES normalisation keeps the order. When the values are not
+0/1 the reading is an assumption, so it carries a warning (Chris's comment on the
+decision: say when something may change how the values read).
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -37,6 +49,9 @@ import numpy as np
 DEFAULT_CUT = "percentile:5"
 
 CUT_KINDS = ("percentile", "sd")
+
+# A group over this many times its nominal share is flagged (decided 2026-12-15).
+OVERSIZE_FACTOR = 2.0
 
 
 class ExtremeDefinitionError(ValueError):
@@ -60,6 +75,8 @@ class ExtremeGroups:
     low_threshold: Optional[float]
     n_scored: int
     notes: list = field(default_factory=list)
+    nominal_share: Optional[float] = None
+    warnings: list = field(default_factory=list)
 
     def metadata(self) -> dict:
         """JSON-ready description, for ``metadata.json``."""
@@ -72,8 +89,17 @@ class ExtremeGroups:
             "n_scored": self.n_scored,
             "n_high": int(len(self.high)),
             "n_low": int(len(self.low)),
+            "nominal_share": self.nominal_share,
+            "high_share": len(self.high) / self.n_scored,
+            "low_share": len(self.low) / self.n_scored,
             "notes": list(self.notes),
+            "warnings": list(self.warnings),
         }
+
+
+def _pct(fraction: float) -> str:
+    """A share as a percentage with 3 significant digits: 0.00135 -> '0.135 %'."""
+    return f"{fraction * 100:.3g} %"
 
 
 def parse_cut(cut: str) -> tuple[str, float]:
@@ -122,8 +148,8 @@ def select_extreme_subjects(scores, cut: str = DEFAULT_CUT) -> ExtremeGroups:
     Raises
     ------
     ExtremeDefinitionError
-        If the scores are all NaN, constant, two-valued but not 0/1, or the cut is
-        malformed. A definition never returns nothing silently.
+        If the scores are all NaN or constant, the high and low groups overlap,
+        or the cut is malformed. A definition never returns nothing silently.
     """
     kind, value = parse_cut(cut)
     scores = np.asarray(scores, dtype=float)
@@ -148,25 +174,30 @@ def select_extreme_subjects(scores, cut: str = DEFAULT_CUT) -> ExtremeGroups:
         )
 
     if len(values) == 2:
-        if set(values.tolist()) == {0.0, 1.0}:
-            high = np.flatnonzero(scored & (scores == 1.0))
-            return ExtremeGroups(
-                high=high,
-                low=np.array([], dtype=int),
-                cut=cut,
-                target_kind="binary",
-                high_threshold=None,
-                low_threshold=None,
-                n_scored=n_scored,
-                notes=[
-                    "0/1 target: high is the positive class, no low group; the cut "
-                    "was not applied"
-                ],
+        lower, larger = float(values[0]), float(values[1])
+        high = np.flatnonzero(scored & (scores == larger))
+        warnings = []
+        if (lower, larger) != (0.0, 1.0):
+            warnings.append(
+                f"the target takes two values, {lower:g} and {larger:g}, not 0/1: the "
+                f"larger ({larger:g}) is read as the positive class. That is right after "
+                f"score normalisation, which keeps the order; if the target was coded "
+                f"another way (for example 1 = case, 2 = control), the map shows the "
+                f"other class"
             )
-        raise ExtremeDefinitionError(
-            f"the target takes exactly two values {values.tolist()}; only a 0/1 target "
-            f"has a defined positive class. A percentile or SD cut on a two-valued "
-            f"target would pick an arbitrary subset of one value. Recode it as 0/1."
+        return ExtremeGroups(
+            high=high,
+            low=np.array([], dtype=int),
+            cut=cut,
+            target_kind="binary",
+            high_threshold=None,
+            low_threshold=None,
+            n_scored=n_scored,
+            notes=[
+                "two-valued target: high is the larger value (the positive class), no "
+                "low group; the cut was not applied"
+            ],
+            warnings=warnings,
         )
 
     finite = scores[scored]
@@ -193,6 +224,34 @@ def select_extreme_subjects(scores, cut: str = DEFAULT_CUT) -> ExtremeGroups:
             f"target with more distinct values or a narrower cut."
         )
 
+    if kind == "percentile":
+        nominal_share = value / 100.0
+    else:
+        # One-sided tail beyond K SD under a normal distribution.
+        nominal_share = 0.5 * math.erfc(value / math.sqrt(2.0))
+
+    warnings = []
+    for side, group in (("high", high), ("low", low)):
+        # Integer comparison: len(group) > 2 * nominal * n_scored, with a tolerance so
+        # that exactly twice nominal is never flagged by float rounding.
+        if len(group) <= OVERSIZE_FACTOR * nominal_share * n_scored + 1e-9:
+            continue
+        share = len(group) / n_scored
+        # The block that inflates a group sits at its edge nearest the cut.
+        edge = float(scores[group].min() if side == "high" else scores[group].max())
+        n_tied = int(np.sum(scores[group] == edge))
+        if n_tied > 1:
+            why = (f"{n_tied} of its {len(group)} subjects are tied at {edge:g} (a "
+                   f"ceiling or floor), and all are kept. The map compares that block "
+                   f"with everyone else, not a {_pct(nominal_share)} tail")
+        else:
+            why = ("no tie causes it (too few scored subjects for the cut, or a "
+                   "skewed distribution under an sd cut)")
+        warnings.append(
+            f"the {side} group is {_pct(share)} of the {n_scored} scored subjects, "
+            f"over twice the nominal {_pct(nominal_share)} of {cut}: {why}"
+        )
+
     notes = []
     if len(high) == 0:
         notes.append("no subject reaches the high cut")
@@ -208,4 +267,6 @@ def select_extreme_subjects(scores, cut: str = DEFAULT_CUT) -> ExtremeGroups:
         low_threshold=low_threshold,
         n_scored=n_scored,
         notes=notes,
+        nominal_share=nominal_share,
+        warnings=warnings,
     )
