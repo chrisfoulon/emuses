@@ -115,12 +115,12 @@ def confidence_liveness(out_dir):
 
     WHY THESE TWO, EXACTLY:
 
-    - **Constant.** ``create_statistical_maps`` selects regions by a *percentile*
-      threshold on ``predictions * confidence``, and a percentile is invariant to
-      multiplication by a positive constant. So a confidence map with zero variance is
-      not a weak contribution to region selection, it is arithmetically none: the
-      regions come out identical to a run with no confidence at all. That was the state
-      of the code until 2026-09-06, when every regression model was assigned a literal
+    - **Constant.** The corrected grid is ``null + confidence * (prediction - null)``,
+      so a confidence map with zero variance only rescales the picture: it says nothing
+      about where the surface is trustworthy. (Until decision B1, 2026-12, a percentile
+      of that grid also chose the subjects in each effect-size map; it no longer does --
+      the observed scores do -- so confidence now shapes the picture, not the maps.)
+      A constant map was the state of the code until 2026-09-06, when every regression model was assigned a literal
       0.8 and the aggregation took the standard deviation of identical constants.
     - **Sign of the correlation.** A varying map could still vary the wrong way. The
       claim the confidence is making is that the surface is less trustworthy where the

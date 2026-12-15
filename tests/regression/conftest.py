@@ -14,6 +14,7 @@ import pytest
 
 from regression_config import DATASETS, REGRESSION_CONFIG, run_pipeline
 from regression_metrics import extract_metrics
+from extreme_groups_extract import extract_extreme_groups
 from regression_provenance import collect_provenance, describe_environment_drift
 
 BASELINE_DIR = Path(__file__).resolve().parent / "baselines"
@@ -31,6 +32,17 @@ def regenerating(pytestconfig):
     return pytestconfig.getoption("--regen-baselines")
 
 
+# Filled by regression_results from the same runs, before their folders are deleted.
+# Separate from the metrics because nothing here is compared to a baseline.
+EXTREME_GROUPS = {}
+
+
+@pytest.fixture(scope="session")
+def extreme_groups(regression_results):
+    """Per dataset, what ``extract_extreme_groups`` read from the run folder."""
+    return EXTREME_GROUPS
+
+
 @pytest.fixture(scope="session")
 def regression_results(regenerating):
     """Run each dataset once, keep only the metrics.
@@ -45,6 +57,7 @@ def regression_results(regenerating):
             out_dir = workdir / dataset
             run_pipeline(dataset, out_dir)
             results[dataset] = extract_metrics(out_dir)
+            EXTREME_GROUPS[dataset] = extract_extreme_groups(out_dir)
             shutil.rmtree(out_dir, ignore_errors=True)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

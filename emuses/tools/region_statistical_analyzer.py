@@ -12,10 +12,11 @@ from typing import Dict, List
 
 import hdbscan
 import numpy as np
-from scipy.ndimage import label, binary_erosion
+from scipy.ndimage import binary_erosion
 
 from emuses.tools.stats_utils import input_matrix_stat_map
 from emuses.tools.output_utils import save_statistical_maps
+from emuses.tools.extreme_definition import DEFAULT_CUT, select_extreme_subjects
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +54,8 @@ class RegionStatisticalAnalyzer:
         is global. It costs nothing today -- ``visualization_threshold`` is read only by
         ``apply_two_stage_filtering``, reached only from ``create_region_statistical_maps``,
         which only the FastAPI service calls; the pipeline's own path
-        (``create_statistical_maps``) never reads it and thresholds by percentile
-        instead. Anyone wiring this into the pipeline has to resolve the cliff first.
+        (``create_statistical_maps``) never reads it: since decision B1 it selects
+        subjects by their observed target scores, not by any grid value. Anyone wiring this into the pipeline has to resolve the cliff first.
     effect_size_threshold : float, default=0.5
         Prediction threshold for effect size filtering
     min_cluster_size : int, default=3
@@ -259,263 +260,46 @@ class RegionStatisticalAnalyzer:
         boundary_points = np.column_stack(np.where(boundary))
         return boundary_points
 
-    @staticmethod
-    def _grid_axes(grid_coords: np.ndarray, grid_size: int):
-        """Recover the two 1-D axes of the grid that produced `grid_coords`.
+    def _write_extreme_group_map(self, region_type: str, sample_indices: np.ndarray,
+                                 training_embeddings: np.ndarray, input_matrix: np.ndarray,
+                                 target_name: str, target_output: Path, input_type: str,
+                                 output_format_info, target_scores: np.ndarray,
+                                 heatmap_values) -> int:
+        """Write ONE effect-size map for one extreme group (all its subjects).
 
-        `GridCreator` builds the grid as ``meshgrid(x_coords, y_coords)`` raveled
-        row-major, so entry ``k`` is ``(x[k % grid_size], y[k // grid_size])``. Taking
-        the first row and the strided first column recovers the axes exactly, whatever
-        bounds the grid was built over.
+        The group is compared against every other training subject (the reference group
+        is still "everyone else"; D1 is undecided). There is no clustering of the group
+        here: decision A (2026-12-09) dropped the fresh HDBSCAN that used to split it,
+        because under the observed-score selection the group is spread over the whole
+        morphospace. Splitting it into profiles is the frozen-clusterer piece (C1).
 
-        Returns ``(x_axis, y_axis)``, each of length `grid_size`.
+        Returns 1 if a map was written, 0 if the group was too small or the statistics
+        failed (both logged).
         """
-        grid_coords = np.asarray(grid_coords)
-        if grid_coords.ndim != 2 or grid_coords.shape[1] != 2:
-            raise ValueError(
-                f"grid_coords must have shape (grid_size**2, 2), got {grid_coords.shape}"
-            )
-        if len(grid_coords) != grid_size * grid_size:
-            raise ValueError(
-                f"grid_coords has {len(grid_coords)} points but the significance map "
-                f"implies a {grid_size}x{grid_size} grid. These describe the same grid "
-                f"and must agree; mapping regions back to coordinates with the wrong "
-                f"one silently selects the wrong training samples."
-            )
-        return grid_coords[:grid_size, 0], grid_coords[::grid_size, 1]
-
-    def map_grid_to_training_samples(self,
-                                     significance_values: np.ndarray,
-                                     training_embeddings: np.ndarray,
-                                     percentile_threshold: float,
-                                     significance_source: str,
-                                     grid_coords: np.ndarray) -> Dict[str, np.ndarray]:
-        """
-        Map significant grid regions to training samples using region-based approach.
-
-        COORDINATE SPACE: the rescaled embedding space, whatever extent the grid
-        actually covers. Grid indices are converted back through the grid's OWN axes
-        (`grid_coords`), which is the only thing that knows its bounds.
-
-        Three things were wrong with the previous conversion, ``region_coords /
-        grid_size``, and all three are silent -- they move which samples enter a
-        region, and therefore which voxels come out significant, without changing the
-        shape of any output:
-
-        1. **It assumed the grid spans exactly [0, 1].** That held only because the
-           embedding was rescaled per-axis. Under the isotropic rescale the narrow axis
-           stops short of 1, and the grid spans the data rather than the unit square,
-           so the assumption is simply false.
-        2. **It was off by one.** ``linspace(lo, hi, n)`` puts index ``n-1`` at ``hi``;
-           dividing by ``n`` puts it at ``(n-1)/n``. About 1% at grid_size=100, on top
-           of (1).
-        3. **It compared transposed axes.** ``significance_values.reshape(g, g)``
-           indexes ``[y, x]`` -- the grid is raveled row-major over y -- so
-           ``np.where`` returns ``(iy, ix)``, and that was compared column-for-column
-           against `training_embeddings`, whose columns are ``(x, y)``. Every region
-           was reflected about the diagonal. Invisible on a square grid over a square
-           extent with roughly symmetric data, which is what the old per-axis rescale
-           always produced.
-
-        DISCONNECTED REGIONS: Uses connected components to handle multiple disconnected
-        regions, processing each region separately for point inclusion.
-
-        Parameters
-        ----------
-        significance_values : np.ndarray
-            Flat array of significance values with shape (grid_size²,)
-        training_embeddings : np.ndarray
-            Training sample coordinates in rescaled space with shape (n_samples, 2)
-        percentile_threshold : float
-            Percentile threshold for significance filtering (e.g., 5.0 for 5%-95% range)
-        significance_source : str
-            Source type: 'prediction' (uses both high+low regions) or 'correlation' (high only)
-        grid_coords : np.ndarray
-            The grid the significance values were evaluated on, shape (grid_size², 2).
-            Required: it is what says where index (0, 0) and (n-1, n-1) actually are.
-
-        Returns
-        -------
-        dict
-            Dictionary with 'high' and 'low' sample indices arrays
-            (correlation only uses 'high', prediction uses both)
-        """
-        # Determine grid size from significance values
-        grid_size = int(np.sqrt(len(significance_values)))
-        if grid_size * grid_size != len(significance_values):
-            raise ValueError(f"significance_values length {len(significance_values)} is not a perfect square")
-
-        # Step 1: Create grid from flat values. Row-major over y, so this indexes [y, x].
-        significance_grid = significance_values.reshape(grid_size, grid_size)
-
-        # The grid's own axes. Index (iy, ix) is at (x_axis[ix], y_axis[iy]) -- note the
-        # order swap, which is the point.
-        x_axis, y_axis = self._grid_axes(grid_coords, grid_size)
-
-        def _to_embedding_coords(region_coords):
-            """(iy, ix) grid indices -> (x, y) coordinates, via the grid's real axes."""
-            return np.column_stack(
-                [x_axis[region_coords[:, 1]], y_axis[region_coords[:, 0]]]
-            )
-
-        # Step 2: Compute percentile thresholds
-        high_threshold = np.percentile(significance_values, 100 - percentile_threshold)
-
-        significant_sample_indices = {'high': [], 'low': []}
-
-        # Step 3: Process high significance regions (both prediction & correlation)
-        high_mask = significance_grid >= high_threshold
-        if np.any(high_mask):
-            # Find connected components in high significance regions
-            labeled_regions, num_regions = label(high_mask)
-
-            for region_id in range(1, num_regions + 1):  # Skip background (0)
-                region_mask = (labeled_regions == region_id)
-                region_coords = np.column_stack(np.where(region_mask))
-
-                if len(region_coords) > 0:
-                    region_coords_scaled = _to_embedding_coords(region_coords)
-
-                    # Create bounding box for efficiency
-                    min_coords = region_coords_scaled.min(axis=0)
-                    max_coords = region_coords_scaled.max(axis=0)
-
-                    # Find training samples within bounding box
-                    in_bounds = ((training_embeddings >= min_coords) &
-                                 (training_embeddings <= max_coords)).all(axis=1)
-                    candidate_indices = np.where(in_bounds)[0]
-
-                    # For simple regions, use all candidates in bounding box
-                    # (More sophisticated point-in-polygon could be added later)
-                    significant_sample_indices['high'].extend(candidate_indices)
-
-        # Step 4: Process low significance regions (prediction analysis only)
-        if significance_source == 'prediction':
-            low_threshold = np.percentile(significance_values, percentile_threshold)
-            low_mask = significance_grid <= low_threshold
-            if np.any(low_mask):
-                # Find connected components in low significance regions
-                labeled_regions, num_regions = label(low_mask)
-
-                for region_id in range(1, num_regions + 1):  # Skip background (0)
-                    region_mask = (labeled_regions == region_id)
-                    region_coords = np.column_stack(np.where(region_mask))
-
-                    if len(region_coords) > 0:
-                        region_coords_scaled = _to_embedding_coords(region_coords)
-
-                        # Create bounding box
-                        min_coords = region_coords_scaled.min(axis=0)
-                        max_coords = region_coords_scaled.max(axis=0)
-
-                        # Find training samples within bounding box
-                        in_bounds = ((training_embeddings >= min_coords) &
-                                     (training_embeddings <= max_coords)).all(axis=1)
-                        candidate_indices = np.where(in_bounds)[0]
-
-                        significant_sample_indices['low'].extend(candidate_indices)
-
-        # Step 5: Remove duplicates and convert to numpy arrays
-        for region_type in significant_sample_indices:
-            significant_sample_indices[region_type] = np.unique(significant_sample_indices[region_type])
-
-        logger.debug(f"Region mapping: {len(significant_sample_indices['high'])} high significance, "
-                     f"{len(significant_sample_indices['low'])} low significance samples")
-
-        return significant_sample_indices
-
-    def _process_significance_region(self, region_type: str, sample_indices: np.ndarray,
-                                     training_embeddings: np.ndarray, input_matrix: np.ndarray,
-                                     target_name: str, target_output: Path, input_type: str,
-                                     output_format_info, target_data: dict) -> int:
-        """
-        Process a single significance region (high or low) for statistical analysis.
-
-        Parameters
-        ----------
-        region_type : str
-            Type of region ('high' or 'low')
-        sample_indices : np.ndarray
-            Training sample indices within this significance region
-        training_embeddings : np.ndarray
-            Training sample coordinates
-        input_matrix : np.ndarray
-            Input matrix for statistical analysis
-        target_name : str
-            Target name for file naming
-        target_output : Path
-            Output directory path
-        input_type : str
-            Data format type
-        output_format_info : various
-            Format info for save_statistical_maps
-
-        Returns
-        -------
-        int
-            Number of clusters processed
-        """
-        if len(sample_indices) == 0:
-            logger.warning(f"No {region_type} significance samples found for target {target_name}")
-            return 0
-
-        # Step 2: Apply HDBSCAN clustering to mapped samples
         if len(sample_indices) < self.min_cluster_size:
-            logger.warning(f"Insufficient samples for clustering in {region_type} region: "
-                           f"{len(sample_indices)} < {self.min_cluster_size}")
-            return 0
-
-        sample_coords = training_embeddings[sample_indices]
-        cluster_labels = self.perform_region_clustering(sample_coords)
-
-        # Extract cluster indices (map back to original sample space)
-        unique_clusters = set(cluster_labels)
-        unique_clusters.discard(-1)  # Remove noise label
-        cluster_sample_indices = []
-
-        for cluster_id in sorted(unique_clusters):
-            cluster_mask = cluster_labels == cluster_id
-            cluster_points = sample_indices[cluster_mask]
-            if len(cluster_points) >= self.min_cluster_size:
-                cluster_sample_indices.append(cluster_points)
-
-        logger.info(f"Found {len(cluster_sample_indices)} valid clusters in {region_type} significance region")
-
-        if not cluster_sample_indices:
-            logger.warning(f"No clusters met minimum size requirements for {region_type} region")
-            return 0
-
-        # Step 3: Compute statistical analysis for each cluster
-        statistical_maps = self.compute_statistical_analysis(input_matrix, cluster_sample_indices)
-
-        if not statistical_maps:
-            logger.warning(f"No valid clusters produced statistical maps for {region_type} region")
-            return 0
-
-        # Extract effect size maps for save_statistical_maps
-        effect_size_maps = {}
-        for cluster_name, data in statistical_maps.items():
-            # Use simple cluster identifier and let save_statistical_maps handle the naming
-            cluster_id = cluster_name.split('_')[1]  # Extract cluster number
-            simple_cluster_id = f"{cluster_id}_{region_type}_{cluster_id}"
-            effect_size_maps[simple_cluster_id] = data["effect_size_map"]
-
-        # Step 4: Generate cluster overlay visualizations before saving maps
-        try:
-            self._generate_cluster_overlay_visualizations(
-                statistical_maps, 
-                target_name, 
-                region_type,
-                target_output,
-                target_data,
-                training_embeddings
+            logger.warning(
+                f"{target_name}: {region_type} extreme group has {len(sample_indices)} "
+                f"subjects, fewer than {self.min_cluster_size}; no {region_type} map written"
             )
-        except Exception as e:
-            logger.error(f"Failed to generate cluster overlay visualizations: {e}")
+            return 0
 
-        # Step 5: Save statistical maps using existing utility with proper prefix
+        statistical_maps = self.compute_statistical_analysis(input_matrix, [sample_indices])
+        if not statistical_maps:
+            logger.warning(f"{target_name}: no statistical map for the {region_type} group")
+            return 0
+        data = statistical_maps["cluster_0"]
+
+        if heatmap_values is not None:
+            try:
+                self._generate_group_overlay_visualization(
+                    heatmap_values, training_embeddings, target_scores, sample_indices,
+                    target_name, region_type, target_output,
+                )
+            except Exception as e:
+                logger.error(f"Failed to generate the {region_type} group overlay: {e}")
+
         save_statistical_maps(
-            effect_size_maps,
+            {region_type: data["effect_size_map"]},
             target_output,
             input_type,
             output_format_info,
@@ -523,156 +307,120 @@ class RegionStatisticalAnalyzer:
             save_output=True,
             generate_plots=False
         )
-
-        return len(statistical_maps)
+        return 1
 
     def create_statistical_maps(self,
-                                grid_coords: np.ndarray,
-                                significance_values: np.ndarray,
                                 input_matrix: np.ndarray,
                                 target_data: Dict[str, np.ndarray],
                                 output_folder: Path,
                                 input_type: str,
                                 output_format_info,
                                 training_embeddings: np.ndarray,
-                                significance_source: str = 'prediction',
-                                percentile_threshold: float = 5.0) -> Dict:
-        """
-        Enhanced interface: Create statistical maps with complete contour detection workflow.
+                                cut: str = DEFAULT_CUT,
+                                heatmap_values=None) -> Dict:
+        """Effect-size maps of the subjects at the extremes of each OBSERVED target.
 
-        Creates target_*/{significance_source}-effects/ folder structure with effect size maps.
-        Implements full pipeline: grid→sample mapping, clustering, statistical analysis.
+        Decision B1: the subjects a map describes are chosen by thresholding their
+        observed target scores (``select_extreme_subjects``), not by a percentile of
+        the predicted grid surface. The grids stay as pictures. Because the selection
+        no longer depends on the grid, the prediction and correlation grids would give
+        the same subjects, so there is one folder per target, ``extreme-effects/``.
+
+        Writes, per target, under ``target_<name>/extreme-effects/``:
+        ``effect_size_map_<name>_cluster_high.*`` and ``..._cluster_low.*`` (one map
+        per group; the ``cluster_`` infix comes from ``save_statistical_maps``),
+        ``high_extreme_subjects.npy``, ``low_extreme_subjects.npy`` (indices into the
+        training rows; low is empty for a 0/1 target) and ``metadata.json`` with the
+        cut, its value in the target's units and the group sizes.
 
         Parameters
         ----------
-        grid_coords : np.ndarray
-            Grid coordinates with shape (n_grid_points, 2)
-        significance_values : np.ndarray
-            Significance values for filtering (prediction×confidence or correlation values)
         input_matrix : np.ndarray
-            Input matrix with shape (n_samples, n_features)
+            Features of the prediction-training subjects, (n_subjects, n_features).
         target_data : dict
-            Target variable data {target_name: scores, ...}
+            {target_name: observed scores of the same subjects, same row order}.
         output_folder : Path
-            Base output directory
-        input_type : str
-            Data format type for save_statistical_maps ('nifti', 'image', 'spreadsheet')
-        output_format_info : various
-            Format info for save_statistical_maps (affine, shape, columns)
+            The target folder (``.../target_0``) or a base folder.
+        input_type, output_format_info
+            Passed to ``save_statistical_maps``.
         training_embeddings : np.ndarray
-            Training sample coordinates in rescaled space (0-1 range) with shape (n_samples, 2)
-        significance_source : str, default='prediction'
-            Source of significance values. Options: 'prediction', 'correlation'
-            Determines output folder naming: prediction-effects/ or correlation-effects/
-        percentile_threshold : float, default=5.0
-            Percentile threshold for symmetric range (N% to (100-N)%).
-            Creates low significance (< Nth percentile) and high significance (> (100-N)th percentile) regions
+            Coordinates of the same subjects; used only for the overlay pictures.
+        cut : str
+            ``percentile:P`` or ``sd:K``; see ``emuses.tools.extreme_definition``.
+        heatmap_values : np.ndarray, optional
+            The prediction grid, drawn under the group in the overlay picture. Never
+            used to choose subjects.
 
-        Returns
-        -------
-        dict
-            Results with artifact paths, effect size maps, and metadata for all targets
+        Raises
+        ------
+        ExtremeDefinitionError
+            When a target cannot define an extreme group (constant, all NaN, two-valued
+            but not 0/1). Not caught here: a map of a guessed group is worse than none.
         """
         output_folder = Path(output_folder)
-
-        # Validate significance source
-        valid_sources = ['prediction', 'correlation']
-        if significance_source not in valid_sources:
-            raise ValueError(f"Invalid significance_source: {significance_source}. Valid options: {valid_sources}")
-
-        # Validate percentile threshold
-        if not (1.0 <= percentile_threshold <= 49.0):
-            raise ValueError(f"percentile_threshold must be in range [1.0, 49.0], got: {percentile_threshold}")
+        input_matrix = np.asarray(input_matrix)
 
         results = {
             'statistical_results': {},
             'analysis_metadata': {
-                'significance_source': significance_source,
-                'percentile_threshold': percentile_threshold,
-                'min_cluster_size': self.min_cluster_size,
+                'selection': 'observed target scores (decision B1)',
+                'cut': cut,
+                'min_group_size': self.min_cluster_size,
                 'statistical_test': self.statistical_test
             }
         }
 
-        logger.info(f"Creating {significance_source} statistical maps for {len(target_data)} targets "
-                    f"with {percentile_threshold}% percentile threshold")
+        for target_name, target_scores in target_data.items():
+            target_scores = np.asarray(target_scores)
+            if len(target_scores) != len(input_matrix):
+                raise ValueError(
+                    f"{target_name}: {len(target_scores)} scores for {len(input_matrix)} "
+                    f"feature rows. They must be the same subjects in the same order, or "
+                    f"the maps describe the wrong people."
+                )
+            groups = select_extreme_subjects(target_scores, cut)
+            logger.info(
+                f"{target_name}: extreme groups by {cut} on the observed scores: "
+                f"{len(groups.high)} high, {len(groups.low)} low of {groups.n_scored} scored"
+            )
 
-        # Step 1: Map grid regions to training sample indices using contour detection
-        significant_sample_indices = self.map_grid_to_training_samples(
-            significance_values=significance_values,
-            training_embeddings=training_embeddings,
-            percentile_threshold=percentile_threshold,
-            significance_source=significance_source,
-            grid_coords=grid_coords
-        )
+            if output_folder.name.startswith("target_"):
+                target_output = output_folder / "extreme-effects"
+            else:
+                target_output = output_folder / f"target_{target_name}" / "extreme-effects"
+            target_output.mkdir(parents=True, exist_ok=True)
 
-        logger.info(f"Mapped to training samples: {len(significant_sample_indices['high'])} high significance, "
-                    f"{len(significant_sample_indices['low'])} low significance samples")
+            maps_written = {}
+            for region_type, indices in (("high", groups.high), ("low", groups.low)):
+                if region_type == "low" and groups.target_kind == "binary":
+                    continue
+                maps_written[region_type] = self._write_extreme_group_map(
+                    region_type, indices, training_embeddings, input_matrix,
+                    target_name, target_output, input_type, output_format_info,
+                    target_scores, heatmap_values,
+                )
 
-        # Process each target
-        for target_name in target_data.keys():
-            logger.info(f"Processing target: {target_name}")
+            high_path = target_output / "high_extreme_subjects.npy"
+            low_path = target_output / "low_extreme_subjects.npy"
+            np.save(high_path, groups.high)
+            np.save(low_path, groups.low)
 
-            try:
-                # Create target-specific output directory based on significance source
-                folder_name = f"{significance_source}-effects"
-                # Check if output_folder already contains target structure (e.g., .../target_0/)
-                if output_folder.name.startswith(f"target_"):
-                    # HeatmapStage already created target-specific folder
-                    target_output = output_folder / folder_name
-                else:
-                    # Create target structure ourselves
-                    target_output = output_folder / f"target_{target_name}" / folder_name
-                target_output.mkdir(parents=True, exist_ok=True)
+            target_results = {
+                'target_name': target_name,
+                'extreme_definition': groups.metadata(),
+                'maps_written': maps_written,
+                'reference_group': 'every other training subject',
+                'artifacts': {
+                    'high_extreme_subjects': str(high_path),
+                    'low_extreme_subjects': str(low_path),
+                },
+            }
+            metadata_path = target_output / "metadata.json"
+            with open(metadata_path, 'w') as f:
+                json.dump(target_results, f, indent=2)
+            target_results['artifacts']['metadata'] = str(metadata_path)
+            results['statistical_results'][target_name] = target_results
 
-                target_results = {
-                    'target_name': target_name,
-                    'significance_source': significance_source,
-                    'percentile_threshold': percentile_threshold,
-                    'artifacts': {},
-                    'clusters_processed': {}
-                }
-
-                # Process high and low significance regions
-                region_types = ['high']
-                if significance_source == 'prediction':
-                    region_types.append('low')
-
-                for region_type in region_types:
-                    sample_indices = significant_sample_indices[region_type]
-                    clusters_processed = self._process_significance_region(
-                        region_type, sample_indices, training_embeddings, input_matrix,
-                        target_name, target_output, input_type, output_format_info, target_data
-                    )
-                    target_results['clusters_processed'][region_type] = clusters_processed
-
-                # Save significance region indices for reference
-                high_regions_path = target_output / "high_significance_regions.npy"
-                np.save(high_regions_path, significant_sample_indices['high'])
-                target_results['artifacts']['high_significance_regions'] = str(high_regions_path)
-
-                if significance_source == 'prediction':
-                    low_regions_path = target_output / "low_significance_regions.npy"
-                    np.save(low_regions_path, significant_sample_indices['low'])
-                    target_results['artifacts']['low_significance_regions'] = str(low_regions_path)
-
-                # Save metadata
-                metadata_path = target_output / "metadata.json"
-                with open(metadata_path, 'w') as f:
-                    json.dump(target_results, f, indent=2)
-                target_results['artifacts']['metadata'] = str(metadata_path)
-
-                results['statistical_results'][target_name] = target_results
-
-                total_clusters = sum(target_results['clusters_processed'].values())
-                logger.info(f"Completed statistical analysis for target {target_name}: {total_clusters} total clusters processed")
-
-            except Exception as e:
-                logger.error(f"Failed to create {significance_source} effects for target {target_name}: {e}")
-                results['statistical_results'][target_name] = {'error': str(e)}
-                continue
-
-        logger.info(f"Completed {significance_source} statistical maps for {len(results['statistical_results'])} targets")
         return results
 
     def create_region_statistical_maps(self,
@@ -842,109 +590,24 @@ class RegionStatisticalAnalyzer:
         logger.info(f"Completed region-based statistical analysis for {len(results['statistical_results'])} targets")
         return results
 
-    def _generate_cluster_overlay_visualizations(self, 
-                                               statistical_maps: dict, 
-                                               target_name: str, 
-                                               region_type: str,
-                                               target_output: Path,
-                                               target_data: dict,
-                                               training_embeddings: np.ndarray):
-        """
-        Generate cluster overlay visualizations for processed statistical maps.
-        
-        Creates overlay visualizations showing heatmap + highlighted cluster points,
-        following the pattern from Task 3.3 in the analysis API plan.
-        """
-        import logging
-        logger = logging.getLogger(__name__)
-        
-        try:
-            # Import visualization functions
-            from emuses.tools.heatmap_visualization import (
-                plot_prediction_cluster_overlay,
-                plot_correlation_cluster_overlay
-            )
-            
-            # Get target scores for scatter overlay
-            target_scores = target_data[target_name]
-            
-            # Determine analysis type from method call context 
-            # This is passed from the HeatmapStage based on which analysis is running
-            if hasattr(self, '_current_analysis_type'):
-                analysis_type = self._current_analysis_type
-            else:
-                # Fallback: infer from available data
-                if hasattr(self, '_prediction_heatmap_data'):
-                    analysis_type = "prediction"
-                elif hasattr(self, '_correlation_heatmap_data'):
-                    analysis_type = "correlation"
-                else:
-                    logger.warning("No heatmap data available for visualization")
-                    return
-            
-            # Select appropriate data and plot function
-            if analysis_type == "prediction" and hasattr(self, '_prediction_heatmap_data'):
-                heatmap_values = self._prediction_heatmap_data
-                plot_function = plot_prediction_cluster_overlay
-            elif analysis_type == "correlation" and hasattr(self, '_correlation_heatmap_data'):
-                heatmap_values = self._correlation_heatmap_data  
-                plot_function = plot_correlation_cluster_overlay
-            else:
-                logger.warning(f"No {analysis_type} heatmap data available for visualization")
-                return
-                
-            # Create visualizations folder
-            viz_folder = target_output / "cluster_visualizations"
-            viz_folder.mkdir(exist_ok=True)
-            
-            # Generate overlay for each processed cluster
-            for cluster_name, cluster_data in statistical_maps.items():
-                try:
-                    cluster_indices = cluster_data["cluster_indices"]
-                    cluster_id = cluster_name.split('_')[1]
-                    
-                    # Determine significance type and output filename based on analysis type
-                    if analysis_type == "prediction":
-                        significance_type = region_type  # high or low
-                        filename = f"prediction_heatmap_{target_name}_cluster_{cluster_id}_{significance_type}_overlay.png"
-                    else:  # correlation
-                        significance_type = "high"  # Correlation only has high regions
-                        filename = f"correlation_heatmap_{target_name}_cluster_{cluster_id}_high_overlay.png"
-                    
-                    output_path = viz_folder / filename
-                    
-                    # Generate cluster overlay visualization with function-specific parameters
-                    if analysis_type == "prediction":
-                        plot_function(
-                            heatmap_values=heatmap_values,
-                            training_embeddings=training_embeddings,
-                            target_scores=target_scores,
-                            cluster_sample_indices=cluster_indices,
-                            cluster_name=f"Cluster {cluster_id}",
-                            target_name=target_name,
-                            significance_type=significance_type,
-                            output_path=output_path,
-                            show_plot=False
-                        )
-                    else:  # correlation
-                        plot_function(
-                            correlation_values=heatmap_values,
-                            training_embeddings=training_embeddings,
-                            target_scores=target_scores,
-                            cluster_sample_indices=cluster_indices,
-                            cluster_name=f"Cluster {cluster_id}",
-                            target_name=target_name,
-                            output_path=output_path,
-                            show_plot=False
-                        )
-                    
-                    logger.info(f"Generated cluster overlay: {filename}")
-                    
-                except Exception as e:
-                    logger.error(f"Failed to generate overlay for {cluster_name}: {e}")
-                    continue
-                    
-        except ImportError as e:
-            logger.error(f"Failed to import visualization functions: {e}")
-        except Exception as e:
-            logger.error(f"Failed to generate cluster overlay visualizations: {e}")
+    def _generate_group_overlay_visualization(self, heatmap_values, training_embeddings,
+                                              target_scores, sample_indices, target_name,
+                                              region_type, target_output: Path):
+        """Picture: the prediction grid with one extreme group highlighted on it."""
+        from emuses.tools.heatmap_visualization import plot_prediction_cluster_overlay
+
+        viz_folder = target_output / "cluster_visualizations"
+        viz_folder.mkdir(exist_ok=True)
+        filename = f"prediction_heatmap_{target_name}_{region_type}_extreme_overlay.png"
+        plot_prediction_cluster_overlay(
+            heatmap_values=heatmap_values,
+            training_embeddings=training_embeddings,
+            target_scores=target_scores,
+            cluster_sample_indices=sample_indices,
+            cluster_name=f"{region_type} extreme group",
+            target_name=target_name,
+            significance_type=region_type,
+            output_path=viz_folder / filename,
+            show_plot=False
+        )
+        logger.info(f"Generated group overlay: {filename}")

@@ -268,10 +268,11 @@ def test_some_dataset_has_a_confidence_map_that_participates(baselines):
     """The grid confidence must vary, and must fall where the training data is sparse.
 
     Same shape of guard as the two above, for the third thing that could be pinned
-    without being able to move. ``create_statistical_maps`` thresholds
-    ``predictions * confidence`` by *percentile*, and a percentile is invariant under
-    multiplication by a positive constant -- so a confidence map with zero variance
-    contributes arithmetically nothing to region selection. Until Step 3 (2026-09-06)
+    without being able to move. A confidence map with zero variance only rescales the
+    corrected grid (``null + confidence * (prediction - null)``) and says nothing about
+    where the surface can be trusted. (It used to matter for subject selection too,
+    through a percentile of that grid; since decision B1 the observed scores choose the
+    subjects, see tests/regression/test_extreme_groups.py.) Until Step 3 (2026-09-06)
     every regression model was handed a literal 0.8 and the aggregation took the
     standard deviation across models of identical constants, i.e. exactly 0, i.e.
     confidence 1.0 at every grid point. Nothing failed, because nothing could.

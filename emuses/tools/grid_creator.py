@@ -341,11 +341,11 @@ class GridCreator:
           perfectly, so agreement alone would report 1.0 across the grid for the most
           degenerate model there is.
 
-        **Only `agreement` moves region selection.** ``create_statistical_maps`` selects
-        regions with a *percentile* threshold on ``predictions * confidence``, and a
-        percentile is invariant to multiplication by a positive constant -- so the
-        scalar ``variability`` factor cannot change which grid points are selected, by
-        construction. Its job is different: it collapses the whole map toward zero when
+        **Confidence no longer selects subjects.** Until decision B1 (2026-12),
+        ``create_statistical_maps`` chose subjects from a percentile of the shrunk
+        prediction grid, which ``agreement`` moved and ``variability`` (a positive
+        constant) could not. It now thresholds the observed target scores, so neither
+        factor changes who enters a map. ``variability``'s job is different: it collapses the whole map toward zero when
         the ensemble is flat, so a degenerate run is visible in the saved
         ``confidence_values.npy`` and in ``confidence_range`` instead of looking like a
         confident one. Do not read it as a second discriminating signal.

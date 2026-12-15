@@ -1235,6 +1235,7 @@ class HeatmapStage(PipelineStage):
             from emuses.tools.grid_creator import GridCreator
             from emuses.tools.correlation_grid_creator import CorrelationGridCreator  
             from emuses.tools.region_statistical_analyzer import RegionStatisticalAnalyzer
+            from emuses.tools.extreme_definition import DEFAULT_CUT
             
             logger.info(f"Executing triple grid analysis for {target_matrix.shape[1]} targets")
             
@@ -1392,9 +1393,9 @@ class HeatmapStage(PipelineStage):
                     logger.error(f"  Correlation grid analysis failed for {target_name}: {e}")
                     # component_success['correlation_grids'] remains False
                 
-                # 3. STATISTICAL MAPS ANALYSIS (Dual analysis: prediction + correlation)
+                # 3. STATISTICAL MAPS: effect sizes of the extreme subjects (observed scores)
                 try:
-                    logger.info("  Creating region-based statistical maps with dual analysis")
+                    logger.info("  Creating effect-size maps of the extreme subjects")
                     statistical_analyzer = RegionStatisticalAnalyzer(
                         visualization_threshold=0.2,
                         effect_size_threshold=0.5,
@@ -1410,56 +1411,25 @@ class HeatmapStage(PipelineStage):
                     # Create target data dictionary for this target
                     target_data = {target_name: target_scores}
                     
-                    # Dual Analysis Pattern: Call RegionStatisticalAnalyzer twice
-                    
-                    # Call 1: Prediction significance analysis (both high & low regions)  
-                    if (prediction_results is not None and 
-                        'grid_coordinates' in prediction_results and 
-                        'corrected_values' in prediction_results):
-                        logger.info("    Running prediction significance analysis")
-                        # Store heatmap data for cluster visualizations
-                        statistical_analyzer._prediction_heatmap_data = prediction_results['corrected_values']
-                        statistical_analyzer._current_analysis_type = "prediction"
-                        
-                        statistical_analyzer.create_statistical_maps(
-                            grid_coords=prediction_results['grid_coordinates'],
-                            significance_values=prediction_results['corrected_values'],  # shrunk toward the null
-                            input_matrix=input_matrix,
-                            target_data=target_data,
-                            output_folder=target_output,
-                            input_type=input_type,
-                            output_format_info=output_format_info,
-                            training_embeddings=embeddings,
-                            significance_source='prediction',
-                            percentile_threshold=5.0  # Creates 5%-95% range
-                        )
-                    else:
-                        logger.warning("    Skipping prediction significance analysis - prediction data not available")
-                    
-                    # Call 2: Correlation significance analysis (high regions only)
-                    if (correlation_results is not None and 
-                        'grid_coordinates' in correlation_results and 
-                        'pearson_correlation' in correlation_results):
-                        logger.info("    Running correlation significance analysis")
-                        # Store correlation heatmap data for cluster visualizations
-                        statistical_analyzer._correlation_heatmap_data = correlation_results['pearson_correlation']
-                        statistical_analyzer._current_analysis_type = "correlation"
-                        
-                        statistical_analyzer.create_statistical_maps(
-                            grid_coords=correlation_results['grid_coordinates'],
-                            significance_values=np.abs(correlation_results['pearson_correlation']),  # absolute correlation
-                            input_matrix=input_matrix,
-                            target_data=target_data,
-                            output_folder=target_output,
-                            input_type=input_type,
-                            output_format_info=output_format_info,
-                            training_embeddings=embeddings,
-                            significance_source='correlation',
-                            percentile_threshold=5.0  # Only high regions meaningful
-                        )
-                    else:
-                        logger.warning("    Skipping correlation significance analysis - correlation data not available")
-                    
+                    # One call (decision B1): the subjects in a map are the extremes of
+                    # the OBSERVED target, so the prediction and correlation grids no
+                    # longer choose them and would give identical maps. The prediction
+                    # grid is passed only to draw the group over it.
+                    heatmap_values = None
+                    if prediction_results is not None and 'corrected_values' in prediction_results:
+                        heatmap_values = prediction_results['corrected_values']
+                    logger.info("    Selecting extreme subjects on the observed scores")
+                    statistical_analyzer.create_statistical_maps(
+                        input_matrix=input_matrix,
+                        target_data=target_data,
+                        output_folder=target_output,
+                        input_type=input_type,
+                        output_format_info=output_format_info,
+                        training_embeddings=embeddings,
+                        cut=DEFAULT_CUT,
+                        heatmap_values=heatmap_values,
+                    )
+
                     component_success['statistical_maps'] = True
                     logger.info(f"  Statistical maps completed for {target_name}")
                     

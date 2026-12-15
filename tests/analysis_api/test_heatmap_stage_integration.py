@@ -1,14 +1,14 @@
 """
 Test cases for HeatmapStage triple grid analysis integration.
 
-Tests the dual RegionStatisticalAnalyzer calls with enhanced create_statistical_maps method.
+One RegionStatisticalAnalyzer.create_statistical_maps call per target (decision B1).
 """
 
 import unittest
 import numpy as np
 import pandas as pd
 from pathlib import Path
-from unittest.mock import Mock, patch, MagicMock, call
+from unittest.mock import Mock, patch
 import tempfile
 import shutil
 
@@ -102,206 +102,62 @@ class TestHeatmapStageTripleGridIntegration(unittest.TestCase):
                 logger=self.logger
             )
 
-    @patch('emuses.tools.region_statistical_analyzer.RegionStatisticalAnalyzer')
-    @patch('emuses.tools.correlation_grid_creator.CorrelationGridCreator')
-    @patch('emuses.tools.grid_creator.GridCreator')
-    def test_dual_statistical_analysis_calls(self, mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer):
-        """Test that RegionStatisticalAnalyzer.create_statistical_maps is called twice with different significance sources."""
-        
-        # Mock the creator instances and their methods
-        mock_grid_instance = Mock()
-        mock_correlation_instance = Mock()
+    def _run_with_mocked_grids(self, mock_grid_creator, mock_correlation_creator,
+                               mock_statistical_analyzer, target_matrix):
         mock_statistical_instance = Mock()
-        
-        mock_grid_creator.return_value = mock_grid_instance
-        mock_correlation_creator.return_value = mock_correlation_instance
         mock_statistical_analyzer.return_value = mock_statistical_instance
-        
-        # Mock return values for prediction and correlation results using real data patterns
-        grid_points = 10000
-        
-        # Use real data for grid coordinates (rescaled to 0-1 range)
-        base_coords = np.tile(self.features[:5000, :2], (2, 1))  # Tile to get 10000 points
-        grid_coords = (base_coords - base_coords.min(axis=0)) / (base_coords.max(axis=0) - base_coords.min(axis=0))
-        
-        # Use real data for corrected values (scaled to [0, 1])
-        base_combined = np.tile(self.features[:5000, 0], 2)  # 10000 values
-        corrected_values = (base_combined - base_combined.min()) / (base_combined.max() - base_combined.min())
-        
-        # Use real data for correlation values (scaled to [-1, 1] with mix of positive/negative)
-        base_corr = np.tile(self.targets[:5000, 0], 2) if self.targets.shape[1] > 0 else np.tile(self.features[:5000, 0], 2)
-        correlation_values = 2 * (base_corr - base_corr.min()) / (base_corr.max() - base_corr.min()) - 1
-        
-        prediction_results = {
+        rng = np.random.default_rng(0)
+        grid_coords = rng.random((10000, 2))
+        self.corrected_values = rng.random(10000)
+        mock_grid_creator.return_value.create_prediction_heatmaps.return_value = {
+            'grid_coordinates': grid_coords, 'corrected_values': self.corrected_values,
+        }
+        mock_correlation_creator.return_value.create_correlation_heatmaps.return_value = {
             'grid_coordinates': grid_coords,
-            'corrected_values': corrected_values
+            'pearson_correlation': 2 * rng.random(10000) - 1,
         }
-        correlation_results = {
-            'grid_coordinates': grid_coords, 
-            'pearson_correlation': correlation_values
-        }
-        
-        mock_grid_instance.create_prediction_heatmaps.return_value = prediction_results
-        mock_correlation_instance.create_correlation_heatmaps.return_value = correlation_results
-        
-        # Execute the method
         self.heatmap_stage._execute_triple_grid_analysis(
             context=self.context,
             embeddings=self.embeddings,
-            target_matrix=self.target_matrix,
+            target_matrix=target_matrix,
             output_folder=self.output_folder,
             logger=self.logger
         )
-        
-        # Verify RegionStatisticalAnalyzer.create_statistical_maps was called twice
-        # Should be called once per target (2 targets) * 2 analyses (prediction + correlation) = 4 calls total
-        self.assertEqual(mock_statistical_instance.create_statistical_maps.call_count, 4)
-        
-        # Get all the calls
-        calls = mock_statistical_instance.create_statistical_maps.call_args_list
-        
-        # Verify calls contain both 'prediction' and 'correlation' significance sources
-        prediction_calls = [call for call in calls if call[1]['significance_source'] == 'prediction']
-        correlation_calls = [call for call in calls if call[1]['significance_source'] == 'correlation']
-        
-        self.assertEqual(len(prediction_calls), 2)  # One per target
-        self.assertEqual(len(correlation_calls), 2)  # One per target
-        
-        # Verify all calls have the required parameters
-        for call in calls:
-            args, kwargs = call
-            self.assertIn('grid_coords', kwargs)
-            self.assertIn('significance_values', kwargs)
-            self.assertIn('input_matrix', kwargs)
-            self.assertIn('target_data', kwargs)
-            self.assertIn('output_folder', kwargs)
-            self.assertIn('training_embeddings', kwargs)
-            self.assertIn('significance_source', kwargs)
-            self.assertIn('percentile_threshold', kwargs)
+        return mock_statistical_instance.create_statistical_maps.call_args_list
 
     @patch('emuses.tools.region_statistical_analyzer.RegionStatisticalAnalyzer')
     @patch('emuses.tools.correlation_grid_creator.CorrelationGridCreator')
     @patch('emuses.tools.grid_creator.GridCreator')
-    def test_prediction_significance_values_processing(self, mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer):
-        """Test that prediction analysis uses corrected_values (shrunk toward the null)."""
-        
-        # Setup mocks
-        mock_grid_instance = Mock()
-        mock_correlation_instance = Mock()
-        mock_statistical_instance = Mock()
-        
-        mock_grid_creator.return_value = mock_grid_instance
-        mock_correlation_creator.return_value = mock_correlation_instance
-        mock_statistical_analyzer.return_value = mock_statistical_instance
-        
-        # Mock return values using real data patterns
-        grid_points = 10000
-        
-        # Use real data for grid coordinates (rescaled to 0-1 range)
-        base_coords = np.tile(self.features[:5000, :2], (2, 1))  # Tile to get 10000 points
-        grid_coords = (base_coords - base_coords.min(axis=0)) / (base_coords.max(axis=0) - base_coords.min(axis=0))
-        
-        # Use real data for corrected values (scaled to [0, 1])
-        base_combined = np.tile(self.features[:5000, 0], 2)  # 10000 values
-        corrected_values = (base_combined - base_combined.min()) / (base_combined.max() - base_combined.min())
-        
-        # Use real data for correlation values (scaled to [-1, 1])
-        base_corr = np.tile(self.targets[:5000, 0], 2) if self.targets.shape[1] > 0 else np.tile(self.features[:5000, 0], 2)
-        correlation_values = 2 * (base_corr - base_corr.min()) / (base_corr.max() - base_corr.min()) - 1
-        
-        prediction_results = {
-            'grid_coordinates': grid_coords,
-            'corrected_values': corrected_values  # shrunk toward the null values
-        }
-        correlation_results = {
-            'grid_coordinates': grid_coords,
-            'pearson_correlation': correlation_values
-        }
-        
-        mock_grid_instance.create_prediction_heatmaps.return_value = prediction_results
-        mock_correlation_instance.create_correlation_heatmaps.return_value = correlation_results
-        
-        # Execute with single target for simplicity
-        single_target_matrix = self.target_matrix[:, :1]
-        
-        self.heatmap_stage._execute_triple_grid_analysis(
-            context=self.context,
-            embeddings=self.embeddings,
-            target_matrix=single_target_matrix,
-            output_folder=self.output_folder,
-            logger=self.logger
+    def test_one_statistical_maps_call_per_target(self, mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer):
+        """Decision B1: one call per target, not one per grid.
+
+        The prediction and correlation grids no longer choose the subjects, so two calls
+        would write the same maps twice under two names.
+        """
+        calls = self._run_with_mocked_grids(
+            mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer,
+            self.target_matrix,
         )
-        
-        # Get prediction analysis call
-        calls = mock_statistical_instance.create_statistical_maps.call_args_list
-        prediction_call = [call for call in calls if call[1]['significance_source'] == 'prediction'][0]
-        
-        # Verify prediction analysis uses corrected_values
-        np.testing.assert_array_equal(
-            prediction_call[1]['significance_values'],
-            prediction_results['corrected_values']
-        )
+        self.assertEqual(len(calls), self.target_matrix.shape[1])
+        for _, kwargs in calls:
+            self.assertNotIn('significance_values', kwargs)
+            self.assertNotIn('grid_coords', kwargs)
+            self.assertNotIn('significance_source', kwargs)
+            self.assertEqual(kwargs['cut'], 'percentile:5')
 
     @patch('emuses.tools.region_statistical_analyzer.RegionStatisticalAnalyzer')
     @patch('emuses.tools.correlation_grid_creator.CorrelationGridCreator')
     @patch('emuses.tools.grid_creator.GridCreator')
-    def test_correlation_significance_values_processing(self, mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer):
-        """Test that correlation analysis uses absolute correlation values."""
-        
-        # Setup mocks
-        mock_grid_instance = Mock()
-        mock_correlation_instance = Mock()
-        mock_statistical_instance = Mock()
-        
-        mock_grid_creator.return_value = mock_grid_instance
-        mock_correlation_creator.return_value = mock_correlation_instance
-        mock_statistical_analyzer.return_value = mock_statistical_instance
-        
-        # Create specific correlation values with negative values to test absolute value processing
-        correlation_values = np.array([-0.8, -0.3, 0.1, 0.6, -0.9])
-        
-        # Use real data for grid coordinates (rescaled to 0-1 range)
-        base_coords = self.features[:5, :2]
-        grid_coords = (base_coords - base_coords.min(axis=0)) / (base_coords.max(axis=0) - base_coords.min(axis=0))
-        
-        # Use real data for corrected values (scaled to [0, 1])
-        base_combined = self.features[:5, 0]
-        corrected_values = (base_combined - base_combined.min()) / (base_combined.max() - base_combined.min())
-        
-        prediction_results = {
-            'grid_coordinates': grid_coords,
-            'corrected_values': corrected_values
-        }
-        correlation_results = {
-            'grid_coordinates': grid_coords,
-            'pearson_correlation': correlation_values
-        }
-        
-        mock_grid_instance.create_prediction_heatmaps.return_value = prediction_results
-        mock_correlation_instance.create_correlation_heatmaps.return_value = correlation_results
-        
-        # Execute with single target
-        single_target_matrix = self.target_matrix[:, :1]
-        
-        self.heatmap_stage._execute_triple_grid_analysis(
-            context=self.context,
-            embeddings=self.embeddings,
-            target_matrix=single_target_matrix,
-            output_folder=self.output_folder,
-            logger=self.logger
+    def test_the_selection_gets_the_observed_scores_and_the_grid_only_as_a_picture(
+            self, mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer):
+        calls = self._run_with_mocked_grids(
+            mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer,
+            self.target_matrix,
         )
-        
-        # Get correlation analysis call
-        calls = mock_statistical_instance.create_statistical_maps.call_args_list
-        correlation_call = [call for call in calls if call[1]['significance_source'] == 'correlation'][0]
-        
-        # Verify correlation analysis uses absolute values
-        expected_abs_correlation = np.abs(correlation_values)
-        np.testing.assert_array_equal(
-            correlation_call[1]['significance_values'],
-            expected_abs_correlation
-        )
-
-
-if __name__ == '__main__':
-    unittest.main()
+        for idx, (_, kwargs) in enumerate(calls):
+            name = f"target_{idx}"
+            self.assertEqual(list(kwargs['target_data']), [name])
+            np.testing.assert_array_equal(kwargs['target_data'][name], self.target_matrix[:, idx])
+            np.testing.assert_array_equal(kwargs['input_matrix'], self.input_matrix)
+            np.testing.assert_array_equal(kwargs['training_embeddings'], self.embeddings)
+            np.testing.assert_array_equal(kwargs['heatmap_values'], self.corrected_values)

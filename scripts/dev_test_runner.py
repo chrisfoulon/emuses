@@ -99,7 +99,10 @@ CORE_SUITES = [
     # stay: they check the *property* (rotation invariance to 1e-12, and the grid
     # mapping component-against-component), which a pinned number cannot.
     ("tests/test_isotropic_rescaling.py", "Rescaling is rotation-invariant"),
-    ("tests/test_region_grid_coordinate_mapping.py", "Grid indices map back to real coordinates"),
+    # Replaced 2026-12-15, not dropped: tests/test_region_grid_coordinate_mapping.py tested
+    # map_grid_to_training_samples, which decision B1 removed (the grid no longer chooses
+    # subjects). The file went with the function; this suite tests what replaced it.
+    ("tests/analysis_api/test_dual_effects.py", "Effect-size maps describe the observed extremes"),
     # A branch that adds tests adds them here, in its own commit. Nothing here may
     # name a path that does not exist yet: pytest exits 4 on a missing path, so the
     # whole contract would fail for a bookkeeping reason and teach everyone to
