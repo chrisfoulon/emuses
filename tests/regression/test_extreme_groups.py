@@ -69,6 +69,13 @@ def test_each_saved_map_is_the_map_of_its_saved_group(extreme_groups, dataset):
     """
     facts = extreme_groups[dataset]
     for idx, entry in facts["targets"].items():
+        # A group big enough for a map must have one, or this test passes on nothing.
+        # 3 is the stage's min_cluster_size.
+        due = {side for side in ("high", "low") if len(entry[side]) >= 3}
+        assert set(entry["maps"]) == due, (
+            f"{dataset} target_{idx}: maps written {sorted(entry['maps'])}, "
+            f"groups large enough {sorted(due)}"
+        )
         for side, saved in entry["maps"].items():
             _, _, effect = input_matrix_stat_map(
                 facts["train_features"], entry[side], test_name="mann-whitney", n_cores=1

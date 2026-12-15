@@ -26,6 +26,7 @@ from emuses.tools.target_resume import (build_target_fingerprint,
                                         load_completed_target,
                                         write_target_artefacts)
 from emuses.tools.grid_creator import HeatmapIntegrityError
+from emuses.tools.extreme_definition import ExtremeDefinitionError
 from emuses.tools.embedding_dimensionality import (
     HEATMAP_N_COMPONENTS, EmbeddingDimensionalityError,
     check_embedding_matches_stages, record_skipped_heatmaps)
@@ -1432,7 +1433,12 @@ class HeatmapStage(PipelineStage):
 
                     component_success['statistical_maps'] = True
                     logger.info(f"  Statistical maps completed for {target_name}")
-                    
+
+                except ExtremeDefinitionError:
+                    # The target cannot give extreme groups (constant, two values not
+                    # coded 0/1, or ties so heavy the groups overlap). Absent maps on
+                    # a run that exits 0 look like success; stop instead.
+                    raise
                 except Exception as e:
                     logger.error(f"  Statistical maps analysis failed for {target_name}: {e}")
                     # component_success['statistical_maps'] remains False
@@ -1519,9 +1525,11 @@ class HeatmapStage(PipelineStage):
         except ImportError as e:
             logger.error(f"Triple grid analysis components not available: {e}")
             raise
-        except HeatmapIntegrityError:
-            # The one thing the continue-on-failure policy below must not cover. See the
-            # class docstring: absent maps are visible, wrong maps are not.
+        except (HeatmapIntegrityError, ExtremeDefinitionError):
+            # What the continue-on-failure policy below must not cover. See the
+            # class docstring: absent maps are visible, wrong maps are not; and a
+            # target that cannot define extremes is a property of the data that
+            # no partial run fixes.
             raise
         except Exception as e:
             logger.error(f"Triple grid analysis failed: {e}")

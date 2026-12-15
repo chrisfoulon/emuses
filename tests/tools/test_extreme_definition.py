@@ -129,6 +129,12 @@ class TestNonContinuous:
         with pytest.raises(ExtremeDefinitionError, match="two values"):
             select_extreme_subjects(np.array([1, 2, 2, 1, 2, 1.0]))
 
+    def test_ties_so_heavy_the_groups_overlap_raise(self):
+        # 98 zeros: both cuts land on 0, high would be everyone and low 98 of them.
+        scores = np.r_[np.zeros(98), 1.0, 2.0]
+        with pytest.raises(ExtremeDefinitionError, match="share 98 subjects"):
+            select_extreme_subjects(scores)
+
     def test_constant_target_raises(self):
         with pytest.raises(ExtremeDefinitionError, match="constant"):
             select_extreme_subjects(np.full(12, 3.5))

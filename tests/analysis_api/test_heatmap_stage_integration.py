@@ -103,8 +103,9 @@ class TestHeatmapStageTripleGridIntegration(unittest.TestCase):
             )
 
     def _run_with_mocked_grids(self, mock_grid_creator, mock_correlation_creator,
-                               mock_statistical_analyzer, target_matrix):
+                               mock_statistical_analyzer, target_matrix, maps_error=None):
         mock_statistical_instance = Mock()
+        mock_statistical_instance.create_statistical_maps.side_effect = maps_error
         mock_statistical_analyzer.return_value = mock_statistical_instance
         rng = np.random.default_rng(0)
         grid_coords = rng.random((10000, 2))
@@ -144,6 +145,20 @@ class TestHeatmapStageTripleGridIntegration(unittest.TestCase):
             self.assertNotIn('grid_coords', kwargs)
             self.assertNotIn('significance_source', kwargs)
             self.assertEqual(kwargs['cut'], 'percentile:5')
+
+    @patch('emuses.tools.region_statistical_analyzer.RegionStatisticalAnalyzer')
+    @patch('emuses.tools.correlation_grid_creator.CorrelationGridCreator')
+    @patch('emuses.tools.grid_creator.GridCreator')
+    def test_a_target_that_cannot_define_extremes_stops_the_run(
+            self, mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer):
+        """Every other statistical-maps failure is logged and the run goes on. This one
+        must not be: a run that exits 0 with no maps reads as a run with maps."""
+        from emuses.tools.extreme_definition import ExtremeDefinitionError
+        with self.assertRaises(ExtremeDefinitionError):
+            self._run_with_mocked_grids(
+                mock_grid_creator, mock_correlation_creator, mock_statistical_analyzer,
+                self.target_matrix, maps_error=ExtremeDefinitionError("constant target"),
+            )
 
     @patch('emuses.tools.region_statistical_analyzer.RegionStatisticalAnalyzer')
     @patch('emuses.tools.correlation_grid_creator.CorrelationGridCreator')

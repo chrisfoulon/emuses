@@ -184,6 +184,15 @@ def select_extreme_subjects(scores, cut: str = DEFAULT_CUT) -> ExtremeGroups:
         high = np.flatnonzero(scores >= high_threshold)
         low = np.flatnonzero(scores <= low_threshold)
 
+    overlap = np.intersect1d(high, low)
+    if len(overlap):
+        raise ExtremeDefinitionError(
+            f"the high and low groups share {len(overlap)} subjects: the cut {cut!r} "
+            f"falls inside a block of tied scores (high >= {high_threshold:g}, "
+            f"low <= {low_threshold:g}), so the groups are not extremes. Use a "
+            f"target with more distinct values or a narrower cut."
+        )
+
     notes = []
     if len(high) == 0:
         notes.append("no subject reaches the high cut")
